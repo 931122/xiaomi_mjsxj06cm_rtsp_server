@@ -300,19 +300,6 @@ int main(int argc, char **argv)
 		return 1;
 	}
 
-	if (get_if_ipv4(ifname, if_ip, sizeof(if_ip)) < 0) {
-		fprintf(stderr, "get ip for %s failed: %s\n", ifname, strerror(errno));
-		return 1;
-	}
-
-	snprintf(xaddr, sizeof(xaddr), "http://%s:%d/onvif/device_service", if_ip, onvif_port);
-
-	fd = make_socket(if_ip);
-	if (fd < 0) {
-		fprintf(stderr, "wsdd socket failed: %s\n", strerror(errno));
-		return 1;
-	}
-
 	{
 		struct sigaction sa;
 		memset(&sa, 0, sizeof(sa));
@@ -322,6 +309,40 @@ int main(int argc, char **argv)
 		sigaction(SIGINT, &sa, NULL);
 		sigaction(SIGTERM, &sa, NULL);
 	}
+
+	{
+		unsigned int attempt = 0;
+		fd = -1;
+		while (g_run) {
+			if (get_if_ipv4(ifname, if_ip, sizeof(if_ip)) < 0 || strcmp(if_ip, "0.0.0.0") == 0) {
+				if (attempt == 0 || attempt % 15 == 0) {
+					fprintf(stderr, "waiting for ipv4 on %s (%s)...\n", ifname, strerror(errno));
+					fflush(stderr);
+				}
+				attempt++;
+				sleep(2);
+				continue;
+			}
+
+			fd = make_socket(if_ip);
+			if (fd < 0) {
+				if (attempt == 0 || attempt % 15 == 0) {
+					fprintf(stderr, "wsdd socket on %s (%s) failed: %s, retrying...\n",
+					        ifname, if_ip, strerror(errno));
+					fflush(stderr);
+				}
+				attempt++;
+				sleep(2);
+				continue;
+			}
+			break;
+		}
+		if (!g_run || fd < 0) {
+			return 0;
+		}
+	}
+
+	snprintf(xaddr, sizeof(xaddr), "http://%s:%d/onvif/device_service", if_ip, onvif_port);
 
 	{
 		struct sockaddr_in dst;
@@ -337,12 +358,14 @@ int main(int argc, char **argv)
 	}
 
 	printf("onvif_wsdd listening on %s %s\n", ifname, xaddr);
+	fflush(stdout);
 
 	while (g_run) {
 		struct sockaddr_in peer;
 		socklen_t peer_len = sizeof(peer);
 		ssize_t n;
 		char relates_to[256];
+		char cur_ip[INET_ADDRSTRLEN];
 		int len;
 
 		n = recvfrom(fd, req, sizeof(req) - 1, 0, (struct sockaddr *)&peer, &peer_len);
@@ -356,6 +379,15 @@ int main(int argc, char **argv)
 
 		if (!strstr(req, "Probe") && !strstr(req, "Resolve")) {
 			continue;
+		}
+
+		if (get_if_ipv4(ifname, cur_ip, sizeof(cur_ip)) == 0 &&
+		    strcmp(cur_ip, "0.0.0.0") != 0 &&
+		    strcmp(cur_ip, if_ip) != 0) {
+			snprintf(if_ip, sizeof(if_ip), "%s", cur_ip);
+			snprintf(xaddr, sizeof(xaddr), "http://%s:%d/onvif/device_service", if_ip, onvif_port);
+			printf("onvif_wsdd updated ip on %s -> %s\n", ifname, xaddr);
+			fflush(stdout);
 		}
 
 		extract_message_id(req, relates_to, sizeof(relates_to));

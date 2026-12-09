@@ -17,6 +17,32 @@ export LD_LIBRARY_PATH="/mnt/data/lib:$BASE_DIR/lib:${LD_LIBRARY_PATH:-}"
 
 mkdir -p "$RUN_DIR"
 
+wait_for_iface_ipv4()
+{
+	iface=$1
+	timeout=${WAIT_NET_TIMEOUT:-0}
+	elapsed=0
+
+	while :; do
+		ip=$(ifconfig "$iface" 2>/dev/null | sed -n 's/.*inet addr:\([0-9.]*\).*/\1/p')
+		if [ -n "$ip" ] && [ "$ip" != "0.0.0.0" ]; then
+			echo "$iface ready: $ip"
+			return 0
+		fi
+		if [ "$timeout" -gt 0 ] && [ "$elapsed" -ge "$timeout" ]; then
+			echo "warning: $iface ipv4 not ready after ${elapsed}s, continuing anyway"
+			return 0
+		fi
+		if [ $((elapsed % 20)) -eq 0 ]; then
+			echo "waiting for ipv4 on $iface (${elapsed}s)..."
+		fi
+		sleep 2
+		elapsed=$((elapsed + 2))
+	done
+}
+
+wait_for_iface_ipv4 "$IFACE"
+
 start_daemon()
 {
 	name=$1
